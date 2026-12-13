@@ -22,6 +22,19 @@ least context, at the moment they have the least time.
 
 ## [Unreleased]
 
+### Added
+
+- A banner when a new version is out, with What's new, Later and Install & restart. Settings → Updates adds download progress, release notes, Skip this version and the time of the last check.
+- Installing waits until you have finished dictating, then restarts OpenVoice.
+
+### Changed
+
+- OpenVoice now checks for updates 30 seconds after launch and every 6 hours, not only at launch. Turning the automatic check off takes effect immediately. Each update downloads the whole installer, about 460 MB.
+
+### Fixed
+
+- A new version found at launch was never shown. Versions 0.2.0 to 1.3.3 have this fault: on those, open Settings → Updates and press Check now once, or run the new installer over your copy.
+
 ## [1.3.3] - 2026-10-23
 
 ### Fixed

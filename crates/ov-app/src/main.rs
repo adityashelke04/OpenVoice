@@ -290,6 +290,9 @@ struct AppState {
     settings: settings::Store,
     store: Arc<ov_store::SqliteStore>,
     storage_warning: Option<String>,
+    updates: update::Updates,
+    /// Shared with the engine, so an update never installs over a dictation.
+    gate: Arc<update::Gate>,
 }
 
 impl Default for AppState {
@@ -309,6 +312,8 @@ impl Default for AppState {
             store,
             storage_warning,
             settings,
+            updates: update::Updates::load(&history::data_dir()),
+            gate: Arc::default(),
         }
     }
 }
@@ -547,23 +552,34 @@ fn restart_reasons(app: AppHandle, state: tauri::State<'_, AppState>) -> Vec<Str
     reasons
 }
 
-/// Ask whether a newer version exists, right now.
-///
-/// Reached from the "Check now" button, which is why the error is returned rather
-/// than logged: the user is waiting for an answer, and silence would read as "you
-/// are up to date" — the one wrong answer they cannot tell apart from the truth.
+/* -- update commands -------------------------------------------------------- */
+
 #[tauri::command]
-async fn check_for_update(app: AppHandle) -> Result<update::UpdateStatus, String> {
-    update::check(&app).await
+fn get_update_state(app: AppHandle) -> update::UpdateState {
+    update::snapshot(&app)
 }
 
-/// Download, verify and apply an update, then restart.
-///
+/// The "Check now" button. A failure comes back in the state.
+#[tauri::command]
+async fn check_for_update(app: AppHandle) -> update::UpdateState {
+    update::check(&app, true).await
+}
+
 /// A separate command from [`check_for_update`] on purpose. Nothing is downloaded
 /// as a side effect of finding out that something exists.
 #[tauri::command]
-async fn install_update(app: AppHandle) -> Result<(), String> {
-    update::install(&app).await
+async fn download_update(app: AppHandle) -> Result<(), String> {
+    update::download(&app).await
+}
+
+#[tauri::command]
+fn install_update_and_restart(app: AppHandle) -> Result<(), String> {
+    update::install(&app)
+}
+
+#[tauri::command]
+fn skip_update(state: tauri::State<'_, AppState>, version: String) {
+    state.updates.skip(version);
 }
 
 /// The settings the engine should start with.
@@ -587,9 +603,10 @@ fn spawn_engine(app: AppHandle) {
         let shell = Arc::new(TauriShell { app: app.clone() });
         let settings = effective_settings(&app);
         let store = app.state::<AppState>().store.clone();
+        let gate = app.state::<AppState>().gate.clone();
         // Where the frozen speech engine lives in an installed copy. `Err` simply
         // means this is not one, and the engine falls back to a repository checkout.
-        match engine::start(shell, &settings, store) {
+        match engine::start(shell, &settings, store, gate) {
             Ok((engine, ready)) => {
                 let state = app.state::<AppState>();
                 *state.engine.lock().expect("engine") = Some(engine);
@@ -1000,7 +1017,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         // Registering the plugin does not make a request. Nothing here reaches
         // the network until `update::check` is called, which happens either from
-        // a button or from the once-per-launch check the user can turn off.
+        // a button or from the periodic check the user can turn off.
         .plugin(tauri_plugin_updater::Builder::new().build())
         // The Hub is created hidden (tauri.conf.json) and revealed when its page has
         // finished loading. See `reveal_hub`.
@@ -1055,8 +1072,11 @@ fn main() {
             get_last_text,
             get_last_transcript,
             preview_format,
+            get_update_state,
             check_for_update,
-            install_update,
+            download_update,
+            install_update_and_restart,
+            skip_update,
             restart_app,
             window_material,
             windows_transparency
@@ -1068,17 +1088,8 @@ fn main() {
             configure_overlay(&handle);
             build_tray(&handle)?;
 
-            // Read from the user's own settings, so "off" is honoured on the very
-            // first launch after they turn it off rather than one launch later.
-            // Spawned inside, so a slow network cannot delay the window.
-            let check_updates = handle
-                .state::<AppState>()
-                .settings
-                .get()
-                .config
-                .updates
-                .check_on_launch;
-            update::check_on_launch(&handle, check_updates);
+            // On its own thread, so a slow network cannot delay the window.
+            update::spawn_schedule(&handle);
 
             // Apply the saved placement and visibility policy now, so the bar is on
             // screen before the engine finishes loading. It is the only evidence the

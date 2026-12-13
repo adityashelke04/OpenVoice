@@ -10,7 +10,8 @@ on:
   push:
     tags: ["v*"]
   # Buildable without tagging, so the packaging path can be exercised before a
-  # release depends on it. A tagless run uploads artifacts and publishes nothing.
+  # release depends on it. A dispatched run uploads artifacts and publishes
+  # nothing, even when it is dispatched on a tag.
   workflow_dispatch:
 
 permissions:
@@ -23,6 +24,9 @@ jobs:
   windows:
     name: Windows installer
     runs-on: windows-latest
+    env:
+      # The only condition under which anything is published.
+      PUBLISH: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -62,6 +66,11 @@ jobs:
           cache: npm
           cache-dependency-path: apps/ui/package-lock.json
 
+      # Cheap, so it runs before the half hour of compiling that would precede
+      # the manifest step it guards.
+      - name: Check the update manifest script
+        run: node --test scripts/update-manifest.test.mjs
+
       # ------------------------------------------------------------------ model
       # The weights are installed by an NSIS hook, not bundled as a Tauri
       # resource, so that they stay out of the updater payload. See
@@ -93,7 +102,7 @@ jobs:
       # publish, and every existing install would reject the update it was
       # offered. Fail here instead, where the cause is obvious.
       - name: Require the updater signing key
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.PUBLISH == 'true'
         shell: bash
         env:
           KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -107,10 +116,27 @@ jobs:
             exit 1
           fi
 
+      # A fork has no signing secret, and `tauri build` refuses to run without a
+      # key. A dry run signs with a disposable one instead, so the whole path is
+      # still exercised. Installed copies reject that signature, by design.
+      - name: Make a throwaway signing key for a dry run without the secret
+        id: throwaway
+        if: env.PUBLISH != 'true'
+        shell: bash
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [[ -z "${KEY}" ]]; then
+            node apps/ui/node_modules/@tauri-apps/cli/tauri.js signer generate --ci -w "${RUNNER_TEMP}/throwaway.key"
+            echo "path=${RUNNER_TEMP}/throwaway.key" >> "$GITHUB_OUTPUT"
+            echo "::warning::No signing secret: this dry run is signed with a throwaway key."
+          fi
+
       - name: Build the installer
         working-directory: crates/ov-app
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          # The CLI accepts a path here as well as the key itself.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY || steps.throwaway.outputs.path }}
           # Empty by construction: the signing key was generated without a
           # passphrase, so there is nothing here to keep secret and storing it as
           # one would only obscure that. It must still be *set* — an unset value
@@ -205,41 +231,24 @@ jobs:
       # The manifest the running app fetches. `latest.json` is what
       # `plugins.updater.endpoints` points at, and its `signature` is the minisign
       # signature `tauri build` produced beside the installer -- the thing the app
-      # verifies before it will execute anything it downloaded.
+      # verifies before it will execute anything it downloaded. Its `notes` are
+      # the CHANGELOG.md section for the version, which the app shows to users.
+      #
+      # A dry run has no tag, so it takes the version from tauri.conf.json.
       - name: Build the update manifest
         id: manifest
-        if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
+        env:
+          INSTALLER: ${{ steps.collect.outputs.path }}
         run: |
-          $sig = Get-ChildItem -Recurse -Filter '*-setup.exe.sig' -Path target |
-            Sort-Object LastWriteTime -Descending | Select-Object -First 1
-          if (-not $sig) {
-            throw "no .sig beside the installer; the signing key did not reach tauri build"
-          }
-
-          $version = '${{ github.ref_name }}' -replace '^v', ''
-          $installer = Split-Path '${{ steps.collect.outputs.path }}' -Leaf
-          $url = "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/$installer"
-
-          $manifest = [ordered]@{
-            version = $version
-            # RFC 3339, which is what the updater expects.
-            pub_date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-            notes = "See the release notes at https://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}"
-            platforms = [ordered]@{
-              'windows-x86_64' = [ordered]@{
-                signature = (Get-Content $sig.FullName -Raw).Trim()
-                url = $url
-              }
-            }
-          }
-
-          $out = Join-Path (Split-Path '${{ steps.collect.outputs.path }}') 'latest.json'
-          $manifest | ConvertTo-Json -Depth 5 | Out-File $out -Encoding utf8 -NoNewline
-          Write-Host "wrote $out for version $version"
+          $tag = if ($env:PUBLISH -eq 'true') { $env:GITHUB_REF_NAME }
+            else { 'v' + (Get-Content crates/ov-app/tauri.conf.json -Raw | ConvertFrom-Json).version }
+          $out = Join-Path (Split-Path $env:INSTALLER) 'latest.json'
+          node scripts/update-manifest.mjs --tag $tag --repo $env:GITHUB_REPOSITORY --installer $env:INSTALLER --out $out
+          if ($LASTEXITCODE -ne 0) { throw "no update manifest" }
 
           "path=$out" | Out-File $env:GITHUB_OUTPUT -Append
-          "sig=$($sig.FullName)" | Out-File $env:GITHUB_OUTPUT -Append
+          "sig=$env:INSTALLER.sig" | Out-File $env:GITHUB_OUTPUT -Append
 
       - uses: actions/upload-artifact@v4
         with:
@@ -249,10 +258,16 @@ jobs:
             ${{ steps.collect.outputs.sumfile }}
           if-no-files-found: error
 
-      # Only a tag publishes. A workflow_dispatch run has proved the packaging
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openvoice-update-manifest
+          path: ${{ steps.manifest.outputs.path }}
+          if-no-files-found: error
+
+      # Only a tag push publishes. A workflow_dispatch run has proved the packaging
       # path and stops there.
       - name: Publish the release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.PUBLISH == 'true'
         uses: softprops/action-gh-release@v2
         with:
           files: |
@@ -304,7 +319,7 @@ jobs:
       # releases had fixed. A version number written by hand into a link is a
       # promise that nothing enforces.
       - name: Publish the permanent download link
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.PUBLISH == 'true'
         uses: softprops/action-gh-release@v2
         with:
           files: |
@@ -339,7 +354,7 @@ jobs:
       # fails the release, which is the correct outcome: a release that published
       # a broken download button is worse than one that stopped and said so.
       - name: Verify the permanent download link resolves
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.PUBLISH == 'true'
         shell: bash
         run: |
           url="https://github.com/${{ github.repository }}/releases/download/download/OpenVoice-x64-setup.exe"
@@ -370,7 +385,7 @@ jobs:
       # offered every user an update that 404'd until someone remembered to
       # un-draft it by hand.
       - name: Publish the update manifest
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.PUBLISH == 'true'
         uses: softprops/action-gh-release@v2
         with:
           files: ${{ steps.manifest.outputs.path }}

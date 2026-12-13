@@ -1,0 +1,17 @@
+/* Update banner and Settings block. Neutral on purpose: --accent is green in the
+ * Graphite theme, and green means the microphone is open. */
+.update-banner { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--edge); background: var(--solid); }
+.update-banner .update-msg { flex: 1; min-width: 220px; }
+/* Out of the flex flow, so an empty banner costs no gap. */
+.update-quiet { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.update-msg { margin: 0; color: var(--ink); font-size: 13px; }
+.update-err { margin: 0; flex-basis: 100%; font-size: 12.5px; color: var(--danger); overflow-wrap: anywhere; }
+.update-offer { display: flex; flex-direction: column; gap: 10px; padding: 12px 0; border-top: 1px solid var(--edge); }
+.update-notes { max-height: 160px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--edge); background: var(--well); font-size: 12.5px; line-height: 1.5; color: var(--body); user-select: text; }
+.update-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.btn.ink { background: var(--ink); color: var(--bg); border-color: transparent; box-shadow: none; font-weight: 600; }
+.update-progress { display: flex; align-items: center; gap: 10px; }
+.update-banner .update-progress { min-width: 260px; }
+.update-progress progress { flex: 1; height: 6px; appearance: none; border: 0; border-radius: 3px; overflow: hidden; background: var(--well); }
+.update-progress progress::-webkit-progress-bar { background: var(--well); }
+.update-progress progress::-webkit-progress-value { background: var(--ink); }

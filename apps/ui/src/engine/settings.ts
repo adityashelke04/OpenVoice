@@ -12,8 +12,9 @@ export interface DictEntry {
 }
 
 export interface UpdateConfig {
-  /** Ask once per launch whether a newer release exists. Off means no request
-   *  is made at all — not that one is made with an opt-out flag. */
+  /** Check for updates automatically: shortly after launch, then every few
+   *  hours. Off means no request is made at all. The name predates the
+   *  repeating check and is kept so saved settings still load. */
   check_on_launch: boolean;
 }
 
@@ -116,7 +117,7 @@ export interface Settings {
 
 const inTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T | null> {
+export async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T | null> {
   if (!inTauri()) return null;
   const { invoke } = await import("@tauri-apps/api/core");
   if (!inTauri()) return null;
@@ -194,21 +195,6 @@ export const HOTKEYS: readonly [value: string, label: string][] = [
  *  vitest there is no `define` and the identifier is undeclared, hence the
  *  `typeof` guard; "0.0.0" is deliberately not a version anyone ships. */
 export const APP_VERSION = typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "0.0.0";
-
-/** What an update check found. Mirrors `ov_app::update::UpdateStatus`. */
-export interface UpdateStatus {
-  available: boolean;
-  version: string | null;
-  notes: string | null;
-  currentVersion: string;
-}
-
-/** Ask whether a newer version exists. Makes one request, carries nothing. */
-export const checkForUpdate = () => call<UpdateStatus>("check_for_update");
-
-/** Download, verify and apply an update, then restart. Only ever from a button —
- *  nothing is downloaded as a side effect of checking. */
-export const installUpdate = () => call<void>("install_update");
 
 /* -- Speech models ---------------------------------------------------------- */
 

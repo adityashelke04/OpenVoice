@@ -18,17 +18,18 @@ import { ThemeCard } from "../hub/ThemeCard";
 import { THEMES, useTheme, type ModeChoice, type ThemeName } from "../hub/theme";
 import {
   APP_VERSION,
-  checkForUpdate,
   DEFAULT_REDACT_PATTERNS,
   HOTKEYS,
-  installUpdate,
   listMicrophones,
   openDataDir,
   restartApp,
   restartReasons,
   type Settings as S,
-  type UpdateStatus,
 } from "../engine/settings";
+import { offer } from "../engine/update";
+import { UpdateOffer } from "../hub/Update";
+import { relativeTime } from "../hub/time";
+import type { Update } from "../hub/useUpdate";
 import "../hub/screens.css";
 
 /** Join reasons the way a person would say them: "a, b and c".
@@ -88,86 +89,54 @@ export { useSettings } from "../hub/useSettings";
 
 /** Updates: the one place OpenVoice contacts a server without being asked.
  *
- *  The check is separated from the install on screen for the same reason it is
- *  separated in the Rust: finding out is not the same as agreeing. Nothing is
- *  said under "Check now" until a check has actually run, so the card at rest
- *  makes no claim about a version it has not looked up.
+ *  Finding out and installing stay separate actions. Nothing claims "latest"
+ *  until a check has actually run.
  */
 function UpdatesCard({
   settings,
   patch,
+  update,
   index,
 }: {
   settings: S;
   patch: (fn: (s: S) => void) => void;
+  update: Update;
   index: number;
 }) {
-  const [checking, setChecking] = useState(false);
-  const [result, setResult] = useState<UpdateStatus | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [installing, setInstalling] = useState(false);
-
-  const check = async () => {
-    setChecking(true);
-    setError(null);
-    setResult(null);
-    try {
-      setResult(await checkForUpdate());
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setChecking(false);
-    }
-  };
-
-  const install = async () => {
-    setInstalling(true);
-    setError(null);
-    try {
-      await installUpdate();
-    } catch (e) {
-      setError(String(e));
-      setInstalling(false);
-    }
-  };
+  const { state, checking, refresh } = update;
+  // A background check that finds nothing emits no event, so ask on opening.
+  useEffect(() => {
+    refresh().catch(() => {});
+  }, [refresh]);
+  const found = offer(state);
+  const checked = state?.lastChecked ? `Last checked ${relativeTime(state.lastChecked, Date.now())}.` : "Not checked yet.";
 
   return (
     <Card title="Updates" icon={<ArrowsClockwise weight="bold" aria-hidden />} style={{ "--i": index } as CSSProperties}>
       <SettingRow
-        label="Check on launch"
-        title="One request to GitHub for a signed list of releases. It carries no identifier and no usage data; there is nowhere in the code to put one. Turn this off and no request is made at all."
+        label="Check for updates automatically"
+        title="Shortly after launch and then every 6 hours, one request to GitHub for a signed list of releases. It carries no identifier and no usage data; there is nowhere in the code to put one. Turn this off and no request is made unless you press Check now."
       >
         <Switch
           checked={settings.config.updates.check_on_launch}
           onChange={(v) => patch((s) => (s.config.updates.check_on_launch = v))}
-          label="Check for updates on launch"
+          label="Check for updates automatically"
         />
       </SettingRow>
       <SettingRow
         label="Check now"
-        hint={
-          result
-            ? result.available
-              ? `Version ${result.version} is available. You have ${result.currentVersion}.`
-              : `You are on the latest version (${result.currentVersion}).`
-            : undefined
-        }
+        hint={state?.phase === "upToDate" ? `You are on the latest version (${state.currentVersion}). ${checked}` : checked}
         title="Updates are verified against a signing key built into this app before anything is installed."
       >
-        {result?.available ? (
-          <Button size="sm" variant="primary" onClick={install} disabled={installing}>
-            {installing ? "Installing…" : `Install ${result.version}`}
-          </Button>
-        ) : (
-          <Button size="sm" onClick={check} disabled={checking}>
-            {checking ? "Checking…" : "Check now"}
-          </Button>
-        )}
+        <Button size="sm" onClick={update.check} disabled={checking || update.busy}>
+          {checking ? "Checking…" : "Check now"}
+        </Button>
       </SettingRow>
       <SettingRow label="Version">
-        <span className="kv">{APP_VERSION}</span>
+        <span className="kv">{state?.currentVersion ?? APP_VERSION}</span>
       </SettingRow>
-      {error && <Notice tone="warn">{error}</Notice>}
+      {found && <UpdateOffer update={update} s={found} />}
+      {update.error && <Notice tone="warn">{update.error}</Notice>}
     </Card>
   );
 }
@@ -178,12 +147,14 @@ export function SettingsScreen({
   error,
   levelRef,
   listening,
+  update,
 }: {
   settings: S;
   patch: (fn: (s: S) => void) => void;
   error: string | null;
   levelRef?: { readonly current: number };
   listening?: boolean;
+  update: Update;
 }) {
   const { prefs, mode, setTheme, setMode, setSolid } = useTheme();
 
@@ -377,7 +348,7 @@ export function SettingsScreen({
             <SettingRow
               label="Sends nothing anywhere"
               hint="No analytics, no crash reports, no account."
-              title="There is no analytics, no crash reporting and no account. This is not a setting because there is nothing to turn off. OpenVoice uses the network for exactly two things, both of which you start: a speech model you choose to download, and the update check you can switch off."
+              title="There is no analytics, no crash reporting and no account. This is not a setting because there is nothing to turn off. OpenVoice uses the network for exactly two things: a speech model you choose to download, and the update check, which you can switch off."
             >
               <Badge tone="ok">Local only</Badge>
             </SettingRow>
@@ -429,7 +400,7 @@ export function SettingsScreen({
             </SettingRow>
           </Card>
 
-          <UpdatesCard settings={settings} patch={patch} index={3} />
+          <UpdatesCard settings={settings} patch={patch} update={update} index={3} />
         </div>
       </div>
     </section>

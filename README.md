@@ -160,27 +160,25 @@ until v0.2.0; each now does what it says.</sub>
 
 ## Principles
 
-1. **Local by default, network by exception.** OpenVoice makes exactly two kinds
-   of outbound request, both of which you start, and both are listed here: a
-   **speech model you press Download on**, and an **update check you can switch
-   off** (Settings → Updates). Nothing else. The default model ships in the
-   installer, so a fresh install dictates offline without fetching anything.
-   Every crate that touches your microphone, transcripts, keyboard or history is
-   *sealed* — it has no path to a socket at all, and downloading lives in one
-   separate crate that does. That is
-   [checked in CI](scripts/check-no-network.sh), not just promised here.
+1. **Local by default, network by exception.** OpenVoice makes two kinds of
+   outbound request: a **speech model you press Download on**, and **updates** —
+   an automatic check for a newer version that you can switch off, and the
+   installer download when you ask for it. Nothing else. The default model ships
+   in the installer, so a fresh install dictates offline without fetching
+   anything.
+
    Every crate that touches your microphone, your transcripts, your keyboard or
    your history is *sealed*: it has no path to an HTTP client, TLS stack or socket
-   library anywhere in its dependency graph. That is
-   [checked in CI](scripts/check-no-network.sh), not just promised here.
+   library anywhere in its dependency graph. Downloading models lives in one
+   separate crate. That is [checked in CI](scripts/check-no-network.sh), not just
+   promised here.
 
    Two honest caveats. The Tauri shell links `reqwest` transitively, because Tauri
-   does, so an HTTP client is present in the binary even though no OpenVoice code
-   calls it. And the update check is a genuine exception to "you asked for it" —
-   nobody asks to be told about a release. It fetches one signed manifest, carries
-   no identifier and no usage data, never installs anything on its own, and makes
-   no request at all when turned off. The reasoning, including why it defaults on,
-   is in [ADR 0005](docs/adr/0005-in-app-updates.md).
+   does, so an HTTP client is present in the binary. And the automatic update
+   check is a genuine exception to "you asked for it" — nobody asks to be told
+   about a release. [Updating](#updating) says exactly what it sends and how to
+   turn it off; the reasoning, including why it defaults on, is in
+   [ADR 0005](docs/adr/0005-in-app-updates.md).
 
    The CI job names every permitted network dependency in an allow-list, so a new
    one cannot appear quietly — telemetry or a crash uploader still fails the build.
@@ -194,8 +192,8 @@ until v0.2.0; each now does what it says.</sub>
    `%APPDATA%\OpenVoice\history.db` with a [documented
    schema](crates/ov-store/src/schema.rs) — open it with any SQLite browser, no
    export feature required. (A built-in export is v0.3 work.) Recorded audio is
-   not kept unless you ask for it: the speech engine runs in-process, so audio
-   is decoded straight from memory and never written to disk. Turning on
+   not kept unless you ask for it: audio goes to the speech engine from memory
+   and is never written to disk. Turning on
    *Keep recordings* — off by default, and there to diagnose a transcription
    problem — writes them to `%APPDATA%\OpenVoice\audio` instead,
    where they are cleared after a week. Secrets matching
@@ -305,9 +303,9 @@ model are both inside the installer, so OpenVoice works offline from the moment
 setup finishes — including the very first sentence. Two further models
 (multilingual, and a low-memory one) are optional and downloaded only if you ask
 for them on the Speech model screen. That is why
-the installer is around 550 MB: you download those bytes once, while you are
-already expecting to wait, rather than on first launch when you are trying to
-use the app.
+the installer is around 460 MB: you download those bytes while you are already
+expecting to wait, rather than on first launch when you are trying to use the
+app.
 
 Then hold **Right Ctrl**, speak, and release.
 
@@ -335,6 +333,37 @@ To uninstall, use Windows *Add or remove programs*; that removes the speech mode
 along with the app. Your history (`%APPDATA%\OpenVoice\history.db`) and settings
 are left behind because they are yours — delete that folder if you want them gone
 too.
+
+## Updating
+
+**When it checks.** Unless you turn it off, OpenVoice checks for a newer version
+about 30 seconds after it starts and every 6 hours while it runs. **Check now**
+in Settings → Updates checks on demand.
+
+**What a check sends.** One HTTPS request to GitHub for a small signed manifest,
+[`latest.json`](https://github.com/adityashelke04/OpenVoice/releases/download/updater/latest.json).
+It carries no account, identifier, installed version or usage data. As with any
+web request, GitHub sees your IP address, the time, and a user agent naming the
+updater library (`tauri-plugin-updater`). GitHub also keeps a download count for
+each release file. A check that fails, because you are offline for instance, says
+nothing and is retried later.
+
+**How to turn it off.** Settings → Updates → *Check for updates automatically*.
+Off means no request is made unless you press **Check now**.
+
+**What happens when there is one.** A banner shows the new version. Nothing is
+downloaded until you press **Install & restart**. The installer is then
+downloaded, verified against the signing key built into your copy, and run;
+OpenVoice restarts. If you are dictating, it waits until you finish. **Later**
+hides the banner until OpenVoice restarts; **Skip this version** hides it until a
+newer one is out. Your history and settings are kept.
+
+Every update downloads the whole installer again, speech model included: about
+460 MB.
+
+**Coming from 0.2.0 – 1.3.3?** Those versions check at launch but never show the
+result. Open Settings → Updates and press **Check now** once, or run the latest
+installer over your copy. 0.1.x has no updater: run the installer.
 
 ## Building it yourself
 
@@ -385,10 +414,10 @@ node ../../apps/ui/node_modules/@tauri-apps/cli/tauri.js build
 
 `MODEL_SOURCE_DIR` is read by
 [`installer-hooks.nsh`](crates/ov-app/installer-hooks.nsh), which installs the
-weights into the application directory. They are deliberately *not* a
-`bundle.resources` entry: Tauri's updater downloads the whole installer on every
-update, so a bundled model would turn every patch release into a ~550 MB download
-for every user. Leave it unset and the installer builds without a model — useful
+weights into the application directory, where uninstalling reclaims them. The
+model is inside the installer either way, so every update downloads it again
+(about 460 MB); [ADR 0008](docs/adr/0008-parakeet-in-process.md) records why.
+Leave it unset and the installer builds without a model — useful
 for testing packaging, useless to a user — which is why the [release
 workflow](.github/workflows/release.yml) asserts the model is present before
 bundling.
@@ -405,16 +434,17 @@ What we do about that:
 
 - The hook stores nothing. It compares a virtual key code against your configured
   chord and discards the event. [Read it yourself](crates/ov-input/).
-- Audio lives in RAM. The one exception, stated plainly: the speech engine runs as a
-  separate process, and the audio reaches it as a temporary WAV under
-  `%TEMP%\openvoice\`, deleted immediately after the decode — success or failure.
-  Nothing else writes audio to disk, and there is no retention path today.
+- Audio lives in RAM. The speech engine is a second process of the same program,
+  and audio reaches it over a pipe, not a file. Nothing writes audio to disk
+  unless you turn on *Keep recordings*, which is off by default.
 - No telemetry, no analytics, no crash uploads — not "off by default", **absent from
   the codebase**, with a CI job that keeps it that way.
-- The update check is the one request you did not individually ask for. It fetches a
-  single signed manifest, sends no identifier and no usage data, and never installs
-  anything without you pressing a button. Turning it off in Settings → Updates means
-  no request is made — not that one is made with a flag attached.
+- The automatic update check is the one request you did not individually ask for. It
+  fetches a signed manifest shortly after launch and every 6 hours, sends no
+  identifier and no usage data, and never downloads or installs anything without you
+  pressing a button. Turning it off in Settings → Updates means no request is made
+  unless you press **Check now** — not that one is made with a flag attached. See
+  [Updating](#updating).
 - Releases are built by public GitHub Actions from a tagged commit, with a
   SHA-256 published beside the installer so you can verify what you downloaded.
   Every release is also signed with a minisign key whose public half is compiled
