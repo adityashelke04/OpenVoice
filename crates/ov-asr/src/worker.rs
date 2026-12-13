@@ -61,6 +61,16 @@ impl WorkerTranscriber {
             let _ = child.lock().unwrap().kill();
         }
     }
+    /// Stop the worker process and wait until it is gone. A later request
+    /// starts a new one.
+    pub fn shutdown(&self) {
+        self.cancel();
+        if let Some(p) = self.state.lock().unwrap().process.take() {
+            let mut child = p.child.lock().unwrap();
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
     fn spawn(&self) -> io::Result<Process> {
         let mut command = Command::new(&self.exe);
         command
@@ -219,12 +229,7 @@ impl Transcriber for WorkerTranscriber {
 }
 impl Drop for WorkerTranscriber {
     fn drop(&mut self) {
-        self.cancel();
-        if let Some(p) = self.state.get_mut().unwrap().process.take() {
-            let mut child = p.child.lock().unwrap();
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        self.shutdown();
     }
 }
 fn invalid(message: &str) -> io::Error {

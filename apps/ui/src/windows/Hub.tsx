@@ -24,6 +24,8 @@ import { pushToast } from "../hub/toast";
 import { useHubKeys } from "../hub/useHubKeys";
 import { isStill } from "../hub/useMedia";
 import { useSettings } from "../hub/useSettings";
+import { useUpdate } from "../hub/useUpdate";
+import { UpdateBanner } from "../hub/Update";
 import { HomeScreen } from "../hub/home/HomeScreen";
 import { HistoryView } from "../hub/home/HistoryView";
 import { useCopyPaste } from "../hub/home/useCopyPaste";
@@ -93,6 +95,7 @@ function useHourlyNow(): Date {
 export function Hub() {
   const { view, levelRef, dismissNotice } = useLiveEngine();
   const { settings, patch, error: settingsError } = useSettings();
+  const update = useUpdate();
   const [screen, setScreen] = useState<ScreenId>(() => initialScreen());
   const [userName, setUserName] = useState<string | null>(null);
   const [palette, setPalette] = useState(false);
@@ -181,6 +184,7 @@ export function Hub() {
         error={settingsError}
         levelRef={levelRef}
         listening={view.state === "listening"}
+        update={update}
       />
     );
   } else {
@@ -206,6 +210,7 @@ export function Hub() {
         <main className={STILL ? "main" : "main anim"} id="main" tabIndex={-1}>
           <TopBar screen={screen} userName={userName} now={now} onSearch={() => setPalette(true)} />
           {settingsError && screen !== "settings" && <p role="alert">{settingsError}</p>}
+          <UpdateBanner update={update} hidden={screen === "settings"} onDetails={() => setScreen("settings")} />
           <Suspense fallback={screenFallback}>{body}</Suspense>
         </main>
       </div>

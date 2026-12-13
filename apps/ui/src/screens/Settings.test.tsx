@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { SettingsScreen } from "./Settings";
 import { useSettings } from "../hub/useSettings";
+import { useUpdate } from "../hub/useUpdate";
+import type { UpdateState } from "../engine/update";
 import { __resetThemeStore } from "../hub/theme";
 import { DEFAULT_REDACT_PATTERNS, type Config, type Settings } from "../engine/settings";
 import { installTauri } from "../test/tauri";
@@ -36,6 +38,7 @@ afterEach(() => { tauri?.uninstall(); tauri = null; });
  *  `save_settings` rather than what a spy says was intended. */
 function Harness({ level = 0, listening = false }: { level?: number; listening?: boolean } = {}) {
   const { settings, patch, error } = useSettings();
+  const update = useUpdate();
   return settings ? (
     <SettingsScreen
       settings={settings}
@@ -43,6 +46,7 @@ function Harness({ level = 0, listening = false }: { level?: number; listening?:
       error={error}
       levelRef={{ current: level }}
       listening={listening}
+      update={update}
     />
   ) : null;
 }
@@ -244,49 +248,149 @@ describe("Settings: Privacy", () => {
   });
 });
 
+/** An `UpdateState` as Rust serialises it, idle unless a test says otherwise. */
+const updateState = (over: Partial<UpdateState> = {}): UpdateState => ({
+  phase: "idle",
+  currentVersion: "1.0.1",
+  version: null,
+  notes: null,
+  lastChecked: null,
+  downloaded: 0,
+  total: null,
+  waiting: false,
+  skipped: false,
+  error: null,
+  ...over,
+});
+const offered = (over: Partial<UpdateState> = {}) =>
+  updateState({ phase: "available", version: "1.1.0", notes: "Faster <b>startup</b>", ...over });
+
+/** The card, with a Rust side whose state the handlers can move. */
+function mountUpdates(initial: UpdateState, extra: Record<string, (args: never) => unknown> = {}) {
+  const rust = { state: initial };
+  const t = mount({}, { get_update_state: () => rust.state, ...extra });
+  const sent = (cmd: string) => t.calls.filter((c) => c.cmd === cmd);
+  /** Emit only once the hook is listening, which is before it first asks. */
+  const push = async (event: string, state: UpdateState) => {
+    await waitFor(() => expect(sent("get_update_state").length).toBeGreaterThan(0));
+    rust.state = state;
+    act(() => t.emit(event, state));
+  };
+  return { t, rust, sent, push };
+}
+
+const press = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
+
 describe("Settings: Updates", () => {
-  it("names the version this is", async () => {
-    mount();
-    const version = await row("Version");
-    expect(version.querySelector(".kv")?.textContent).toMatch(/^\d+\.\d+\.\d+$/);
+  it("at rest names the version, claims nothing and makes no request to GitHub", async () => {
+    const { sent } = mountUpdates(updateState());
+    expect((await row("Version")).querySelector(".kv")?.textContent).toBe("1.0.1");
+    expect((await row("Check now")).querySelector(".hint")?.textContent).toBe("Not checked yet.");
+    expect(screen.queryByRole("button", { name: "Install & restart" })).toBeNull();
+    expect(sent("check_for_update")).toHaveLength(0);
   });
 
-  it("makes no request until asked, and then says what it found", async () => {
-    const t = mount({}, {
-      check_for_update: () => ({ available: false, version: null, notes: null, currentVersion: "1.0.1" }),
-    });
-    const check = await row("Check now");
-    expect(t.calls.some((c) => c.cmd === "check_for_update")).toBe(false);
-
-    fireEvent.click(within(check).getByRole("button", { name: "Check now" }));
-    await waitFor(() => expect(t.calls.some((c) => c.cmd === "check_for_update")).toBe(true));
-    expect(await screen.findByText("You are on the latest version (1.0.1).")).toBeTruthy();
+  it("shows that it is checking, then what it found and when", async () => {
+    let finish!: (s: UpdateState) => void;
+    mountUpdates(updateState(), { check_for_update: () => new Promise<UpdateState>((r) => { finish = r; }) });
+    await press("Check now");
+    expect((await screen.findByRole("button", { name: "Checking…" }) as HTMLButtonElement).disabled).toBe(true);
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    await act(async () => finish(updateState({ phase: "upToDate", lastChecked: Date.now() })));
+    expect((await row("Check now")).querySelector(".hint")?.textContent)
+      .toBe("You are on the latest version (1.0.1). Last checked just now.");
   });
 
-  it("offers the install only when there is one, and never downloads by itself", async () => {
-    const t = mount({}, {
-      check_for_update: () => ({ available: true, version: "1.1.0", notes: null, currentVersion: "1.0.1" }),
-    });
-    const check = await row("Check now");
-    fireEvent.click(within(check).getByRole("button", { name: "Check now" }));
+  it("offers an available update with its notes as plain text, and downloads nothing by itself", async () => {
+    const { sent } = mountUpdates(offered());
+    expect(await screen.findByText("Version 1.1.0 is available. You have 1.0.1.")).toBeTruthy();
+    const notes = screen.getByRole("region", { name: "Release notes for 1.1.0" });
+    expect(notes.textContent).toBe("Faster <b>startup</b>");
+    expect(notes.querySelector("b")).toBeNull();
+    for (const name of ["Install & restart", "Later", "Skip this version"]) screen.getByRole("button", { name });
+    expect(sent("download_update")).toHaveLength(0);
+    expect(sent("install_update_and_restart")).toHaveLength(0);
+  });
 
-    const install = await within(check).findByRole("button", { name: "Install 1.1.0" });
-    expect(t.calls.some((c) => c.cmd === "install_update")).toBe(false);
-    fireEvent.click(install);
-    await waitFor(() => expect(t.calls.some((c) => c.cmd === "install_update")).toBe(true));
+  it("downloads and then installs on Install & restart", async () => {
+    const { t, sent } = mountUpdates(offered());
+    await press("Install & restart");
+    await waitFor(() => expect(sent("install_update_and_restart")).toHaveLength(1));
+    const order = t.calls.map((c) => c.cmd).filter((c) => c === "download_update" || c === "install_update_and_restart");
+    expect(order).toEqual(["download_update", "install_update_and_restart"]);
+  });
+
+  it("shows download progress on a labelled progress bar", async () => {
+    const { push } = mountUpdates(offered());
+    await push("update://progress", offered({ phase: "downloading", downloaded: 20_000_000, total: 80_000_000 }));
+    const bar = await screen.findByRole("progressbar", { name: "Downloading version 1.1.0" });
+    expect(bar.getAttribute("value")).toBe("25");
+    expect(screen.getByText("25% of 80 MB")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Install & restart" })).toBeNull();
+
+    await push("update://progress", offered({ phase: "downloading", downloaded: 3_000_000 }));
+    expect(bar.hasAttribute("value")).toBe(false);
+  });
+
+  it("installs a downloaded update without downloading it again, and says when it is waiting", async () => {
+    const { rust, sent, push } = mountUpdates(offered({ phase: "ready" }), {
+      install_update_and_restart: () => { rust.state = offered({ phase: "ready", waiting: true }); },
+    });
+    expect(await screen.findByText("Version 1.1.0 is downloaded and verified.")).toBeTruthy();
+    await press("Install & restart");
+    expect(await screen.findByText("Version 1.1.0 is downloaded. It will install when you finish dictating.")).toBeTruthy();
+    expect(sent("download_update")).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "Install & restart" })).toBeNull();
+
+    await push("update://ready", offered({ phase: "installing" }));
+    expect(screen.getByText("Installing version 1.1.0. OpenVoice will restart.")).toBeTruthy();
   });
 
   it("reports a failed check rather than silently doing nothing", async () => {
-    mount({}, { check_for_update: () => { throw new Error("offline"); } });
-    const check = await row("Check now");
-    fireEvent.click(within(check).getByRole("button", { name: "Check now" }));
+    mountUpdates(updateState(), { check_for_update: () => { throw new Error("offline"); } });
+    await press("Check now");
     expect(await screen.findByText(/offline/)).toBeTruthy();
   });
 
-  it("stops asking on launch when told to", async () => {
-    mount();
-    const launch = await row("Check on launch");
-    fireEvent.click(within(launch).getByRole("switch"));
+  it("shows a failed download and lets it be retried", async () => {
+    const { rust, sent } = mountUpdates(offered(), {
+      download_update: () => {
+        rust.state = offered({ phase: "error", error: "signature did not verify" });
+        throw "signature did not verify";
+      },
+    });
+    await press("Install & restart");
+    expect(await screen.findByText("signature did not verify")).toBeTruthy();
+    expect(sent("install_update_and_restart")).toHaveLength(0);
+    await press("Install & restart");
+    await waitFor(() => expect(sent("download_update")).toHaveLength(2));
+  });
+
+  it("skips a version, and still lets it be installed", async () => {
+    const { rust, sent } = mountUpdates(offered(), {
+      skip_update: () => { rust.state = offered({ skipped: true }); },
+    });
+    await press("Skip this version");
+    expect(await screen.findByText("You skipped version 1.1.0.")).toBeTruthy();
+    expect(sent("skip_update")[0].args).toEqual({ version: "1.1.0" });
+    expect(screen.queryByRole("button", { name: "Skip this version" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Later" })).toBeNull();
+    screen.getByRole("button", { name: "Install & restart" });
+  });
+
+  it("puts an update off for later without telling Rust", async () => {
+    const { t } = mountUpdates(offered());
+    await screen.findByText(/is available/);
+    const before = t.calls.length;
+    await press("Later");
+    expect(screen.getByText("Version 1.1.0 is available. No more reminders until OpenVoice restarts.")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: /Release notes/ })).toBeNull();
+    expect(t.calls.length).toBe(before);
+  });
+
+  it("turns automatic checks off", async () => {
+    mountUpdates(updateState());
+    fireEvent.click(within(await row("Check for updates automatically")).getByRole("switch"));
     await waitFor(() => expect(saved()?.updates.check_on_launch).toBe(false));
   });
 });

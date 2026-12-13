@@ -1,6 +1,6 @@
 # ADR 0005 — An in-app update check, and the local-first promise it spends
 
-- **Status:** Accepted
+- **Status:** Accepted, amended 2026-12-13 (see the end)
 - **Date:** 2026-08-09
 - **Amends:** the "network by exception" principle in `README.md` and `SECURITY.md`
 
@@ -110,3 +110,40 @@ minisign key the second of two independent verifications rather than the only on
 If a release is ever pulled, the manifest at the fixed `updater` tag is the single
 place to revert, which is the reason it is a separate release from the versioned
 one.
+
+## Amendment, 2026-12-13: periodic checks, skip, and an idle gate
+
+The check shipped in 0.2.0 and no screen listened for its result: the app emitted
+"update available" to nobody, so only **Check now** ever showed one. Fixing that
+changes three of the terms above.
+
+**Periodic, not once per launch** (replaces decision 3). The app lives in the tray
+for days, so "at launch" could mean never. Automatic checks run 30 seconds after
+launch and then every 6 hours, on wall-clock time so that sleep counts. The
+setting keeps its persisted name, `updates.check_on_launch`, is read at every
+tick, and now means "check automatically". Unreadable settings count as off.
+
+**Three steps, two of them the user's** (extends decision 2). Checking is
+automatic or on demand. Downloading (which verifies the signature) and installing
+are only ever commands from a button. The UI offers both as one action,
+*Install & restart*.
+
+**Skip and Later.** A skipped version is remembered in `update.json`, beside
+`settings.toml`, and raises no banner until a newer one appears; **Check now**
+still reports it. *Later* is held by the window and lasts until the app restarts.
+
+**The idle gate.** Installing ends the process, so it must never run over a
+dictation, a retry or a paste. One lock holds both facts: an install waits until
+nothing is running, and once it starts no new dictation can begin. The request is
+queued, not refused.
+
+**Two corrections to the reasoning above.** The minisign signature protects
+against tampering with the download and the release files. It does not protect
+against takeover of the maintainer's repository, because the private key is an
+Actions secret there; "does not depend on trusting ... the maintainer's account"
+claimed too much. And rotating the key does not force every user to reinstall: a
+bridge release can carry the new public key while signed with the old one, though
+anyone who misses it must reinstall by hand. See [updates.md](../updates.md).
+
+The request still carries no identifier, version or usage data, and a failed
+automatic check is still silent.

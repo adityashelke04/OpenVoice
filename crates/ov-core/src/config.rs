@@ -255,16 +255,19 @@ impl Default for PrivacyConfig {
 /// Three properties keep it honest, and all three are enforced in code rather than
 /// promised here:
 ///
-/// 1. **Check, never install.** The check reports a version; applying it is a
-///    button the user presses. An update can never arrive unannounced.
+/// 1. **Check, never install.** The check reports a version; downloading and
+///    applying it are buttons the user presses. An update can never arrive
+///    unannounced.
 /// 2. **One request, to one host, carrying nothing.** A signed manifest is
 ///    fetched. No identifier, no version histogram, no telemetry rides along.
 /// 3. **Switchable off, and it stays off.** Setting `check_on_launch` to false
-///    means no request is ever made.
+///    means no request is made unless the user presses "Check now".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdateConfig {
-    /// Ask, once per launch, whether a newer release exists.
+    /// Check automatically: shortly after launch, then every six hours. The
+    /// name is older than the schedule and is kept because it is persisted.
+    /// Turning it off takes effect without a restart.
     ///
     /// Defaults **on**. A project whose entire value is incremental improvements
     /// to formatting rules cannot deliver one to a user who never learns it

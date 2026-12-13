@@ -202,6 +202,8 @@ pub struct Engine {
     /// owner there was nothing to call `rebind` on, and that is exactly why
     /// changing the shortcut did nothing until the next launch.
     hotkey: ov_input::WinHotkeyListener,
+    /// Told what is running, so an update never installs over it.
+    gate: Arc<crate::update::Gate>,
 }
 
 #[derive(Clone)]
@@ -456,6 +458,7 @@ impl Engine {
     }
 
     pub fn retry_audio(&self, session: u64) -> Result<(), String> {
+        let _hold = self.gate.hold().ok_or("An update is being installed")?;
         let request = SessionId(
             (1 << 63)
                 | self
@@ -585,6 +588,17 @@ impl Engine {
         })
     }
 
+    /// Release the keyboard hook, the microphone and the speech worker, for a
+    /// deliberate exit. The worker runs this same executable, which the
+    /// installer is about to replace.
+    pub fn shutdown(&self) {
+        if let Err(error) = self.hotkey.stop() {
+            tracing::warn!(%error, "could not release the keyboard hook");
+        }
+        let _ = self.audio.abort();
+        self.decoder.transcriber().shutdown();
+    }
+
     /// Publish a notice toast to the UI.
     ///
     /// A thin wrapper over `Event::Notice`, kept as its own method so a caller
@@ -602,6 +616,9 @@ impl Engine {
     /// Silence here is the wrong answer: a menu item that does nothing when there
     /// is nothing to paste is indistinguishable from one that is broken.
     pub fn paste_last(&self) {
+        let Some(_hold) = self.gate.hold() else {
+            return;
+        };
         let text = self.last_text();
         if text.is_empty() {
             self.notice(
@@ -629,6 +646,7 @@ pub fn start(
     shell: Arc<dyn Shell>,
     settings: &crate::settings::Settings,
     history: Arc<dyn HistoryStore>,
+    gate: Arc<crate::update::Gate>,
 ) -> Result<(Arc<Engine>, Ready), String> {
     let config = settings.config.clone();
 
@@ -757,6 +775,7 @@ pub fn start(
         shell,
         inputs: std::sync::OnceLock::new(),
         hotkey,
+        gate,
     });
 
     let (tx, rx) = channel::<crate::taplatch::Command>();
@@ -818,6 +837,19 @@ pub fn start(
             let mut machine = SessionMachine::with_activation(limits, activation);
             let mut controls = crate::taplatch::Controls::new(activation);
             for command in rx {
+                // Claimed before the press is handled, so an install cannot
+                // begin underneath the dictation it starts.
+                let opens = matches!(
+                    command,
+                    crate::taplatch::Command::Hotkey {
+                        event: HotkeyEvent::Pressed,
+                        ..
+                    } | crate::taplatch::Command::Toggle { .. }
+                        | crate::taplatch::Command::Input(Input::HotkeyPressed { .. })
+                );
+                if opens && !e.gate.begin_session() {
+                    continue;
+                }
                 let was_latched = controls.is_latched();
                 for input in controls.inputs(command) {
                     let at = input.at();
@@ -833,6 +865,7 @@ pub fn start(
                         execute(&e, &tx2, effect);
                     }
                 }
+                e.gate.set_session(!machine.is_idle());
                 if was_latched != controls.is_latched() {
                     e.shell.set_latched(controls.is_latched());
                 }

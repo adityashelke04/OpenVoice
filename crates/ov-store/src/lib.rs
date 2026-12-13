@@ -79,6 +79,14 @@ impl SqliteStore {
         self.path != Path::new(":memory:")
     }
 
+    /// Fold the write-ahead log into the database before a deliberate exit,
+    /// waiting out any write in progress.
+    pub fn flush(&self) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex");
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .map_err(|e| Error::Storage(format!("flush: {e}")))
+    }
+
     /// Apply retention at most daily, immediately when the setting changes.
     /// Pass a Unix millisecond clock; unsuccessful sweeps are retried.
     pub fn maintenance_at(&self, days: u32, now: u64) -> Result<u64> {
