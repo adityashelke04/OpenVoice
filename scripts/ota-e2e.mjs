@@ -3,8 +3,9 @@
 //
 //   node scripts/ota-e2e.mjs serve <dir> <port>
 //   node scripts/ota-e2e.mjs invoke <cdpPort> <command> [--nowait]
+//   node scripts/ota-e2e.mjs shot <cdpPort> <file.png> [button label to click first]
 
-import { createReadStream, statSync } from "node:fs";
+import { createReadStream, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { basename, join } from "node:path";
 import { Devtools, sleep } from "./cdp.mjs";
@@ -44,14 +45,30 @@ if (mode === "serve") {
     console.error(`${b}: no reply in 10 minutes`);
     process.exit(1);
   }, 600_000);
-  const { result, exceptionDetails } = await page.send("Runtime.evaluate", {
-    expression,
-    awaitPromise: true,
-    returnByValue: true,
-  });
+  const evaluate = () => page.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+  // A page still loading throws its context away. Repeating is safe: the app
+  // ignores a second check, download or install while one is under way.
+  let response;
+  for (let attempt = 1; !response; attempt++) {
+    response = await evaluate().catch(async (e) => {
+      if (attempt >= 20 || !/context/i.test(e.message)) throw e;
+      await sleep(500);
+    });
+  }
+  const { result, exceptionDetails } = response;
   clearTimeout(timer);
   if (exceptionDetails) throw new Error(exceptionDetails.text);
   console.log(JSON.stringify(result.value));
+  page.close();
+} else if (mode === "shot") {
+  const page = await Devtools.attach(await hubTarget(Number(a)));
+  const run = (expression) => page.send("Runtime.evaluate", { expression });
+  await sleep(1500);
+  if (c) await run(`[...document.querySelectorAll("button")].find((el) => el.textContent.includes(${JSON.stringify(c)}))?.click()`);
+  await sleep(1500);
+  await run(`document.querySelector(".update-offer")?.scrollIntoView({ block: "center" })`);
+  const { data } = await page.send("Page.captureScreenshot");
+  writeFileSync(b, Buffer.from(data, "base64"));
   page.close();
 } else {
   console.error("usage: ota-e2e.mjs serve <dir> <port> | invoke <cdpPort> <command> [--nowait]");

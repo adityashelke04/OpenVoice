@@ -388,7 +388,9 @@ fn explain(raw: &str) -> String {
         || lower.contains("not found")
         || lower.contains("status code")
         || lower.contains("dns")
-        || lower.contains("connect");
+        || lower.contains("connect")
+        // What the plugin actually says with no network or no server.
+        || lower.contains("error sending request");
 
     if benign {
         format!(
@@ -687,6 +689,10 @@ mod tests {
     #[test]
     fn being_offline_reads_the_same_way() {
         assert!(explain("failed to connect to host").starts_with("No update information"));
+        assert!(
+            explain("error sending request for url (https://example.com)")
+                .starts_with("No update information")
+        );
     }
 
     #[test]

@@ -18,9 +18,9 @@
   code, the data folder name %APPDATA%\OpenVoice, so it is only ever started
   from here, with APPDATA redirected. Never start it by hand.
 
-  Manual afterwards (run with -Pause): look at, and screenshot, the banner and
-  Settings > Updates when an update is available and when it is ready; try
-  Later, Skip this version, and Install during a dictation (needs a model).
+  Screenshots of the banner and Settings > Updates land in .build\ota-e2e\shots.
+  Manual (run with -Pause): look at them, and try Later, Skip this version, and
+  Install during a dictation (needs a model).
 
 .PARAMETER SkipBuild
   Reuse the installers from the previous run.
@@ -136,7 +136,8 @@ foreach ($p in $Port, $CdpPort) {
     }
 }
 if (-not (Test-Path -LiteralPath $Tauri)) { throw 'Run: npm --prefix apps/ui ci' }
-New-Item -ItemType Directory -Force -Path $Keys, $Dist | Out-Null
+$Shots = Join-Path $Work 'shots'
+New-Item -ItemType Directory -Force -Path $Keys, $Dist, $Shots | Out-Null
 
 # ------------------------------------------------------------------------- build
 if (-not $SkipBuild) {
@@ -288,11 +289,14 @@ try {
     Start-TestApp
     $r = Invoke-App 'check_for_update'
     Assert ($r.ok -and $r.value.version -eq $New) "manual check offers $New"
-    if ($Pause) { Read-Host 'Update available. Screenshot the banner and Settings > Updates, then press Enter' | Out-Null }
+    & node $Driver shot $CdpPort (Join-Path $Shots 'banner.png')
+    & node $Driver shot $CdpPort (Join-Path $Shots 'settings-available.png') 'What'
+    if ($Pause) { Read-Host 'Update available. Look at Settings > Updates, then press Enter' | Out-Null }
     $r = Invoke-App 'download_update'
     Assert $r.ok "download accepted $($r.error)"
     Wait-Until { (Get-State).phase -eq 'ready' } 300 'downloaded and verified'
-    if ($Pause) { Read-Host 'Update ready. Screenshot, do not click Install, then press Enter' | Out-Null }
+    & node $Driver shot $CdpPort (Join-Path $Shots 'settings-ready.png')
+    if ($Pause) { Read-Host 'Update ready. Do not click Install, then press Enter' | Out-Null }
     $oldIds = @(Get-TestProcess | ForEach-Object Id)
     $restarted = Get-Date
     Invoke-App 'install_update_and_restart' -NoWait | Out-Null
